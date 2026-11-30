@@ -291,7 +291,6 @@ def evaluate(model, data, args):
         h = sync(T)
         states[T] = h
         nll, pred = score(h)
-        nxt = model.step(h.to(torch.bfloat16), e).float() if False else None
         with torch.autocast("cuda", dtype=torch.bfloat16):
             disp = (model.step(h, e).float() - h.float()).pow(2).mean().sqrt().item()
         res["sync"][T] = dict(ppl=math.exp(nll), agree_ref=(pred == ref_pred).float().mean().item(),
@@ -324,10 +323,11 @@ def evaluate(model, data, args):
     h0 = torch.randn(e.shape, device=dev, generator=g).to(e.dtype)
     res["path"] = {}
     for T in (args.T, 4 * args.T):
-        nll, pred = score(sync(T, h0))
+        hr = sync(T, h0)
+        hz = states[T] if T in states else sync(T)
+        nll, pred = score(hr)
         res["path"][T] = dict(ppl=math.exp(nll), agree_ref=(pred == ref_pred).float().mean().item(),
-                              state_rel_to_zero_init=((sync(T, h0).float() - states.get(T, sync(T)).float()).norm()
-                                                      / states.get(T, sync(T)).float().norm()).item())
+                              state_rel_to_zero_init=((hr.float() - hz.float()).norm() / hz.float().norm()).item())
 
     # damage: fraction f of positions never update (stay at h0 = 0)
     res["damage"] = {}

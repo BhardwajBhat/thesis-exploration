@@ -73,7 +73,7 @@ def main():
     # sanity: our loop must match Huginn's own iterate_forward
     freqs = model.freqs_cis[:, : x.shape[1]]
     ref_h, *_ = model.iterate_forward(e, h0.clone(), freqs, block_idx0.clone(), None,
-                                      num_steps=torch.tensor(args.T))
+                                      num_steps=args.T)  # int: a 0-d tensor breaks len() in iterate_forward
     h = h0.clone()
     for t in range(args.T):
         h = step(h, t)

@@ -58,3 +58,41 @@ projections, then combine it with on-chip recurrent weights or hardware slack.
 Kill that direction unless the cheap gate reaches <=2.6 mean steps at >=99%
 depth-4 agreement (at least ~1.5x ideal recurrent-compute reduction) on reasoning
 benchmarks, not just WikiText.
+
+## Asynchronous-relaxation test (`async_relax.py`)
+
+Question: is one Ouro loop a convergent "bounce" (a contraction with a fixed
+point), and can loops run asynchronously, with each position updating at random
+times from stale neighbours (chaotic relaxation), and still match synchronous
+loops? 16 WikiText-2 windows x 256 tokens (4,096 predictions), RTX 4090. The
+hand-written loop reproduces Ouro's own forward pass exactly (max abs diff 0.0).
+Results: `results/async_relax.json`.
+
+Synchronous loops past the trained depth (PPL):
+
+| T | 1 | 2 | 3 | **4 (trained)** | 5 | 8 | 12 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| PPL | 154.1 | 28.7 | 14.95 | **13.64** | 14.36 | 14.76 | 17.60 |
+| top-1 = T4 | 53% | 72% | 89% | 100% | 89% | 87% | 79% |
+
+The state does not settle: relative step size stays at 0.11-0.26 after T=4, and
+the local Lipschitz ratio near the T=4 state is 1.27-1.75 (expansive, not
+contractive). Ouro's loop is a trained 4-step unroll, not a fixed-point solver.
+
+Asynchronous schedules (mean of 3 seeds, synchronous T=4 = PPL 13.64):
+
+| schedule | PPL | Δ | top-1 = sync T4 |
+|---|---:|---:|---:|
+| exactly 4 updates per position, spread over 6 rounds | 15.39 | +12.8% | 84.6% |
+| exactly 4 updates, over 8 rounds | 15.92 | +16.7% | 82.0% |
+| exactly 4 updates, over 12 rounds | 17.41 | +27.6% | 78.3% |
+| Bernoulli p=0.5, ~4 updates | 22.67 | +66% | 72.1% |
+| Bernoulli p=0.5, ~8 updates | 19.56 | +43% | 74.8% |
+| Bernoulli p=0.25, ~4 updates | 30.88 | +126% | 65.1% |
+| Bernoulli p=0.25, ~8 updates | 23.09 | +69% | 69.7% |
+
+Verdict: an off-the-shelf looped LM cannot be run asynchronously. Even the mildest
+schedule (same 4 updates per position, only the timing randomised) costs 13% PPL.
+The chaotic-relaxation argument needs a contractive operator and Ouro is not one.
+This does not rule out a model *trained* to be contractive (DEQ-style, or trained
+under random update schedules); that needs a training run.

@@ -96,3 +96,32 @@ schedule (same 4 updates per position, only the timing randomised) costs 13% PPL
 The chaotic-relaxation argument needs a contractive operator and Ouro is not one.
 This does not rule out a model *trained* to be contractive (DEQ-style, or trained
 under random update schedules); that needs a training run.
+
+## Async-trained looped LM (`async_train.py`, 2026-11-30)
+
+38.7M-parameter looped LM (1 prelude, 2-layer looped core with input
+re-injection, 1 coda), WikiText-103, 12k steps, T=8, single seed each.
+Results: `results/async_train/`.
+
+| | plain | fixed-point loss | async-trained (p=0.5) | async + fixed-point |
+|---|---:|---:|---:|---:|
+| PPL at T=8 | 30.005 | 29.959 | 30.014 | 30.164 |
+| PPL at T=1 / 2 / 4 | 84.3 / 42.1 / 31.7 | 82.7 / 41.5 / 31.2 | 56.9 / 35.8 / 30.6 | 54.8 / 35.5 / 30.7 |
+| state step at T=64 | .0079 | .0046 | .0051 | .0043 |
+| async p=0.25, 32 rounds | 30.36 | 30.24 | 30.11 | 30.26 |
+| random-init state diff, T=32 | .020 | .013 | .009 | .009 |
+| frozen cells 10% / 30% (PPL on live) | 33.7 / 43.4 | 33.6 / 43.2 | 32.2 / 37.9 | 32.2 / 37.7 |
+| dead cells hidden 10% / 30% | 38.0 / 63.1 | 37.8 / 62.7 | 37.9 / 63.3 | 38.1 / 63.2 |
+| local Lipschitz | .562 | .551 | .549 | .531 |
+
+Findings:
+- Unlike Ouro, every variant here is contractive and tolerates asynchronous
+  schedules almost for free. Likely cause: input re-injection each loop
+  (h <- F(h, e)) anchors the fixed point; Ouro uses h <- F(h).
+- Async training buys anytime behaviour (T=1 PPL 57 vs 84) and better use of
+  frozen/stale neighbours, at no final-quality cost; 1.65x slower training.
+- The fixed-point loss tightens settling but adds little on top of async.
+- No variant tolerates truly missing tokens (dead cells hidden from attention):
+  all lose ~26% PPL at 10% and ~2x at 30%. A token's identity is unique
+  information; a fabric for language needs reliable token storage (or replication)
+  with best-effort compute only.

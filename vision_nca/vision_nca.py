@@ -40,6 +40,10 @@ VARIANTS = {
     "local_async": dict(local=True, p_train=0.5),
     "global_sync": dict(local=False, p_train=1.0),
     "global_async": dict(local=False, p_train=0.5),
+    # small world: 3x3 neighbourhood + k fixed random long-range links per cell
+    "sw2_async": dict(local=True, p_train=0.5, k_long=2),
+    "sw4_async": dict(local=True, p_train=0.5, k_long=4),
+    "sw8_async": dict(local=True, p_train=0.5, k_long=8),
 }
 
 
@@ -82,9 +86,9 @@ def augment(x):
 class CellRule(nn.Module):
     """One shared update rule. local=True: each cell attends to its 3x3 neighbourhood."""
 
-    def __init__(self, d=128, heads=4, local=True, grid=16):
+    def __init__(self, d=128, heads=4, local=True, grid=16, k_long=0, link_seed=1234):
         super().__init__()
-        self.d, self.h, self.local, self.grid = d, heads, local, grid
+        self.d, self.h, self.local, self.grid, self.k_long = d, heads, local, grid, k_long
         self.n1 = nn.LayerNorm(d)
         self.n2 = nn.LayerNorm(d)
         self.q = nn.Linear(d, d)
@@ -92,8 +96,20 @@ class CellRule(nn.Module):
         self.o = nn.Linear(d, d)
         self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
         self.gate = nn.Linear(d, d)
-        # learned relative position bias over the 3x3 window (local) or 2D sincos (global)
-        self.rel = nn.Parameter(torch.zeros(heads, 9))
+        # learned bias per neighbour slot: 9 local (3x3) + k_long random long-range links
+        self.rel = nn.Parameter(torch.zeros(heads, 9 + k_long))
+        if k_long:
+            # fixed random wiring, chosen once (like physical long wires); never a 3x3 neighbour
+            g = torch.Generator().manual_seed(link_seed)
+            N = grid * grid
+            links = torch.empty(N, k_long, dtype=torch.long)
+            for i in range(N):
+                r, c = divmod(i, grid)
+                near = {(rr * grid + cc) for rr in range(r - 1, r + 2) for cc in range(c - 1, c + 2)
+                        if 0 <= rr < grid and 0 <= cc < grid}
+                cand = torch.tensor([j for j in range(N) if j not in near])
+                links[i] = cand[torch.randperm(len(cand), generator=g)[:k_long]]
+            self.register_buffer("links", links, persistent=True)
 
     def forward(self, s, alive=None):
         # s: [B, G, G, d]
@@ -110,7 +126,15 @@ class CellRule(nn.Module):
             kn, vn = nb(k), nb(v)
             valid = torch.ones(B, 1, G, G, device=s.device) if alive is None else alive.float().unsqueeze(1)
             vm = F.unfold(valid, 3, padding=1).view(B, 1, 9, G * G).permute(0, 1, 3, 2)  # B 1 N 9
-            att = (q.unsqueeze(3) * kn).sum(-1) / math.sqrt(D // self.h) + self.rel.view(1, self.h, 1, 9)
+            if self.k_long:
+                def far(t):  # B G G D -> B h N k hd
+                    t = t.reshape(B, G * G, self.h, D // self.h)[:, self.links]  # B N k h hd
+                    return t.permute(0, 3, 1, 2, 4)
+                kn = torch.cat([kn, far(k)], 3)
+                vn = torch.cat([vn, far(v)], 3)
+                vfar = valid.view(B, G * G)[:, self.links].unsqueeze(1)  # B 1 N k
+                vm = torch.cat([vm, vfar], 3)
+            att = (q.unsqueeze(3) * kn).sum(-1) / math.sqrt(D // self.h) + self.rel.view(1, self.h, 1, -1)
             att = att.masked_fill(vm < 0.5, float("-inf"))
             att = att.softmax(-1).nan_to_num(0.0)
             a = (att.unsqueeze(-1) * vn).sum(3)  # B h N hd
@@ -129,13 +153,13 @@ class CellRule(nn.Module):
 
 
 class CellGrid(nn.Module):
-    def __init__(self, d=128, heads=4, local=True, n_cls=10):
+    def __init__(self, d=128, heads=4, local=True, n_cls=10, k_long=0):
         super().__init__()
         self.d = d
         self.embed = nn.Conv2d(3, d, 2, stride=2)  # each cell sees its own 2x2 patch
         self.pos = nn.Parameter(torch.zeros(1, 16, 16, d))
         nn.init.normal_(self.pos, std=0.02)
-        self.rule = CellRule(d, heads, local)
+        self.rule = CellRule(d, heads, local, k_long=k_long)
         self.readout = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, n_cls))
         self.local = local
 
@@ -200,7 +224,7 @@ def train(args, data):
     cfg = VARIANTS[args.variant]
     torch.manual_seed(args.seed)
     dev = "cuda"
-    model = CellGrid(args.d, args.heads, cfg["local"]).to(dev)
+    model = CellGrid(args.d, args.heads, cfg["local"], k_long=cfg.get("k_long", 0)).to(dev)
     nparam = sum(p.numel() for p in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.05)
     xtr, ytr = data["x_train"], data["y_train"]

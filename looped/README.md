@@ -125,3 +125,25 @@ Findings:
   all lose ~26% PPL at 10% and ~2x at 30%. A token's identity is unique
   information; a fabric for language needs reliable token storage (or replication)
   with best-effort compute only.
+
+## Huginn-3.5B async test (`huginn_async.py`, A100, 2026-11-30)
+
+Huginn's own step functions (exact match with `iterate_forward`, max diff 0.0),
+8 x 256 WikiText-2 tokens, reference T=32 (PPL 14.54). Results:
+`results/huginn_async.json`.
+
+| T | 1 | 4 | 8 | 16 | 24 | **32** | 64 | 128 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PPL | 105.8 | 22.6 | 16.0 | 14.55 | 14.52 | **14.54** | 14.54 | 14.53 |
+| step size | .886 | .473 | .210 | .050 | .015 | .0071 | .0028 | .0025 |
+
+Local Lipschitz 0.66 (contractive). Every async schedule stays within +-0.1 PPL
+of synchronous (p=0.5 or 0.25 per round, or exactly 32 updates at random times;
+top-1 agreement 0.98-0.99). A different random initial state gives PPL 14.53,
+agreement 0.996.
+
+**Verdict:** asynchronous relaxation works on a real 3.5B recurrent-depth LM with
+no retraining. Ouro failed because its loop replaces the state (h <- F(h)); Huginn
+and our small models re-inject the input each loop (h <- F(h, e)) and are
+contractive. This qualifies the "non-settling" label in arXiv:2608.18222: the
+state keeps a small residual motion (~0.25%/step), but outputs are stable.
